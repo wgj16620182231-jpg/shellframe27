@@ -22,6 +22,13 @@ enum ZipReader {
     }
 
     static func entries(in data: Data) throws -> [Entry] {
+        var all: [Entry] = []
+        try forEachEntry(in: data) { all.append($0) }
+        return all
+    }
+
+    /// 逐个条目回调，避免把整个素材包（可能几百 MB）全部载入内存。
+    static func forEachEntry(in data: Data, _ handler: (Entry) -> Void) throws {
         let bytes = [UInt8](data)
         guard bytes.count > 22 else { throw ZipError.notZip }
 
@@ -45,9 +52,8 @@ enum ZipReader {
 
         let entryCount = u16(eocd + 10)
         var offset = u32(eocd + 16)
-        guard entryCount <= 500 else { throw ZipError.tooLarge }
+        guard entryCount <= 5000 else { throw ZipError.tooLarge }
 
-        var result: [Entry] = []
         var totalUncompressed = 0
 
         for _ in 0..<entryCount {
@@ -76,7 +82,7 @@ enum ZipReader {
             if flags & 0x1 != 0 { throw ZipError.unsupported } // 加密条目
 
             totalUncompressed += uncompressedSize
-            guard totalUncompressed <= 200 * 1024 * 1024 else { throw ZipError.tooLarge }
+            guard totalUncompressed <= 4 * 1024 * 1024 * 1024 else { throw ZipError.tooLarge }
 
             // 本地文件头
             guard localOffset + 30 <= bytes.count, u32(localOffset) == 0x0403_4b50 else {
@@ -97,9 +103,8 @@ enum ZipReader {
             default:
                 throw ZipError.unsupported
             }
-            result.append(Entry(name: name, data: entryData))
+            handler(Entry(name: name, data: entryData))
         }
-        return result
     }
 
     private static func inflate(_ compressed: [UInt8], expectedSize: Int) throws -> Data {

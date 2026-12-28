@@ -78,6 +78,7 @@ private struct FramingView: View {
                 .padding()
             }
             .navigationTitle("套壳工坊")
+            .overlay { if store.isImporting { ImportProgressView() } }
             .alert("提示", isPresented: Binding(
                 get: { message != nil },
                 set: { if !$0 { message = nil } }
@@ -112,11 +113,7 @@ private struct FramingView: View {
         }
     }
 
-    private var materialTypes: [UTType] {
-        var types: [UTType] = [.zip, .png, .jpeg, .json, .plainText]
-        if let cfg = UTType(filenameExtension: "cfg") { types.append(cfg) }
-        return types
-    }
+    private var materialTypes: [UTType] { [.data] }
 
     // MARK: 预览
 
@@ -394,7 +391,7 @@ private struct FramingView: View {
 
     private func handleMaterialImport(_ result: Result<[URL], Error>) {
         guard case .success(let urls) = result else { return }
-        message = store.importFiles(urls: urls)
+        Task { message = await store.importFiles(urls: urls) }
     }
 
     // MARK: 导出
@@ -553,13 +550,14 @@ private struct MaterialLibraryView: View {
                 }
             }
             .navigationTitle("素材库")
+            .overlay { if store.isImporting { ImportProgressView() } }
             .fileImporter(
                 isPresented: $showingImporter,
                 allowedContentTypes: materialTypes,
                 allowsMultipleSelection: true
             ) { result in
                 if case .success(let urls) = result {
-                    message = store.importFiles(urls: urls)
+                    Task { message = await store.importFiles(urls: urls) }
                 }
             }
             .alert("提示", isPresented: Binding(
@@ -579,11 +577,7 @@ private struct MaterialLibraryView: View {
         }
     }
 
-    private var materialTypes: [UTType] {
-        var types: [UTType] = [.zip, .png, .jpeg, .json, .plainText]
-        if let cfg = UTType(filenameExtension: "cfg") { types.append(cfg) }
-        return types
-    }
+    private var materialTypes: [UTType] { [.data] }
 }
 
 private struct MaterialEditorView: View {
@@ -660,6 +654,25 @@ private struct HelpView: View {
                 }
             }
             .navigationTitle("说明")
+        }
+    }
+}
+
+
+private struct ImportProgressView: View {
+    @ObservedObject private var progress = ImportProgress.shared
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.35).ignoresSafeArea()
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(progress.text.isEmpty ? "正在导入素材…" : progress.text)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(24)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal, 40)
         }
     }
 }

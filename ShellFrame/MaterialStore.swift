@@ -6,6 +6,7 @@ import UIKit
 final class MaterialStore: ObservableObject {
     @Published private(set) var materials: [FrameMaterial] = []
     @Published var selectedID: UUID?
+    @Published private(set) var isImporting = false
 
     private var imageCache: [UUID: UIImage] = [:]
 
@@ -40,106 +41,188 @@ final class MaterialStore: ObservableObject {
 
     // MARK: - 导入
 
-    /// 导入用户选中的文件：zip 素材包、png+cfg 成对文件、单个 png 均可，一次可选多个。
-    /// 返回给用户看的结果说明。
-    func importFiles(urls: [URL]) -> String {
-        var pngs: [String: (name: String, data: Data)] = [:] // stem -> 文件
-        var cfgs: [String: Data] = [:]
-        var errors: [String] = []
+    /// 导入用户选中的文件：zip 素材包（可达几百 MB）、png+cfg 成对文件、单个 png 均可。
+    /// 后台逐套处理并显示进度，不卡界面；zip 分两遍读，不把整个包载入内存。
+    func importFiles(urls: [URL]) async -> String {
+        isImporting = true
+        ImportProgress.shared.text = "正在准备导入…"
+        defer { isImporting = false; ImportProgress.shared.text = "" }
 
-        func collect(name: String, data: Data) {
-            let ext = (name as NSString).pathExtension.lowercased()
-            let stem = ((name as NSString).deletingPathExtension).lowercased()
-            switch ext {
-            case "png", "jpg", "jpeg", "heic", "webp":
-                pngs[stem] = (name: (name as NSString).deletingPathExtension, data: data)
-            case "cfg", "json", "plist", "txt", "ini":
-                cfgs[stem] = data
-            default:
-                break
-            }
-        }
+        let framesDir = framesDirectory
+        let outcome = await Task.detached(priority: .userInitiated) { () -> ImportOutcome in
+            var outcome = ImportOutcome()
+            var cfgs: [String: Data] = [:]
+            var directImages: [(stem: String, name: String, data: Data)] = []
+            var zipURLs: [URL] = []
+            var imageTotal = 0
 
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                errors.append("\(url.lastPathComponent) 读取失败")
-                continue
-            }
-            if url.pathExtension.lowercased() == "zip" {
-                do {
-                    for entry in try ZipReader.entries(in: data) {
-                        collect(name: entry.name, data: entry.data)
-                    }
-                } catch {
-                    errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            func sniffKind(name: String, data: Data) -> String? {
+                let ext = (name as NSString).pathExtension.lowercased()
+                if ["png", "jpg", "jpeg", "heic", "webp"].contains(ext) { return "image" }
+                if ["cfg", "json", "plist", "txt", "ini"].contains(ext) { return "cfg" }
+                let head = [UInt8](data.prefix(8))
+                if head.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image" }
+                if head.starts(with: [0xFF, 0xD8]) { return "image" }
+                if let text = String(data: data.prefix(4096), encoding: .utf8),
+                   text.contains("=") || text.contains("{") || text.contains(":") {
+                    return "cfg"
                 }
+                return nil
+            }
+            func stemOf(_ name: String) -> String {
+                let ext = (name as NSString).pathExtension
+                return (ext.isEmpty ? name : (name as NSString).deletingPathExtension).lowercased()
+            }
+            func displayName(_ name: String) -> String {
+                let ext = (name as NSString).pathExtension
+                return ext.isEmpty ? name : (name as NSString).deletingPathExtension
+            }
+
+            // 第一遍：收集 cfg（很小），统计图片数量；zip 里的图片数据先不留
+            for url in urls {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if url.pathExtension.lowercased() == "zip" {
+                    zipURLs.append(url)
+                    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                        outcome.errors.append("\(url.lastPathComponent) 读取失败")
+                        continue
+                    }
+                    do {
+                        try ZipReader.forEachEntry(in: data) { entry in
+                            switch sniffKind(name: entry.name, data: entry.data) {
+                            case "cfg": cfgs[stemOf(entry.name)] = entry.data
+                            case "image": imageTotal += 1
+                            default: break
+                            }
+                        }
+                    } catch {
+                        outcome.errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                    }
+                } else if let data = try? Data(contentsOf: url) {
+                    switch sniffKind(name: url.lastPathComponent, data: data) {
+                    case "cfg":
+                        cfgs[stemOf(url.lastPathComponent)] = data
+                    case "image":
+                        directImages.append((stemOf(url.lastPathComponent),
+                                             displayName(url.lastPathComponent), data))
+                        imageTotal += 1
+                    default:
+                        outcome.errors.append("\(url.lastPathComponent) 不是素材文件，已忽略")
+                    }
+                } else {
+                    outcome.errors.append("\(url.lastPathComponent) 读取失败")
+                }
+            }
+
+            // 只有一个 png 和一个 cfg 时，哪怕名字对不上也当成一套
+            if imageTotal == 1, cfgs.count == 1, let cfgStem = cfgs.keys.first,
+               let cfgData = cfgs[cfgStem] {
+                let onlyStem = directImages.first?.stem
+                if let onlyStem, cfgs[onlyStem] == nil {
+                    cfgs[onlyStem] = cfgData
+                    cfgs[cfgStem] = nil
+                }
+            }
+
+            var done = 0
+            func process(stem: String, name: String, data: Data) {
+                done += 1
+                let progress = "正在导入 \(done)/\(imageTotal)：\(name)"
+                Task { @MainActor in ImportProgress.shared.text = progress }
+                guard let image = UIImage(data: data), let cgImage = image.cgImage else {
+                    outcome.errors.append("\(name) 不是有效图片")
+                    return
+                }
+                let pixelSize = CGSize(width: cgImage.width, height: cgImage.height)
+                var config: FrameConfig?
+                if let cfgData = cfgs[stem] {
+                    config = CFGParser.parse(data: cfgData, imageSize: pixelSize)
+                }
+                if config == nil {
+                    config = Self.detectScreenConfig(image: image)
+                    outcome.autoDetected.append(name)
+                }
+                guard let finalConfig = config else {
+                    outcome.errors.append("\(name) 无法确定屏幕区域")
+                    return
+                }
+                // 屏幕区不透明（白屏）时挖成透明并重编码；已透明则原样存字节，省时省内存
+                let stored = Self.punchScreenHoleIfOpaque(image: image, config: finalConfig)
+                let outData = (stored === image) ? data : stored.pngData()
+                guard let finalData = outData else {
+                    outcome.errors.append("\(name) 转换失败")
+                    return
+                }
+                let safeName = name.replacingOccurrences(of: "/", with: "-")
+                let fileName = safeName + ".png"
+                do {
+                    try finalData.write(to: framesDir.appendingPathComponent(fileName),
+                                        options: .atomic)
+                    outcome.saved.append((name: safeName, fileName: fileName, config: finalConfig))
+                } catch {
+                    outcome.errors.append("\(name) 保存失败")
+                }
+            }
+
+            // 第二遍：逐套处理
+            for image in directImages {
+                process(stem: image.stem, name: image.name, data: image.data)
+            }
+            for url in zipURLs {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { continue }
+                // 单图单 cfg 名字对不上时，把 cfg 对到这张图上
+                var singleCfg: Data?
+                if imageTotal == 1, cfgs.count == 1 { singleCfg = cfgs.values.first }
+                try? ZipReader.forEachEntry(in: data) { entry in
+                    guard sniffKind(name: entry.name, data: entry.data) == "image" else { return }
+                    let stem = stemOf(entry.name)
+                    if cfgs[stem] == nil, let singleCfg { cfgs[stem] = singleCfg }
+                    process(stem: stem, name: displayName(entry.name), data: entry.data)
+                }
+            }
+            outcome.orphanCfgCount = cfgs.keys.filter { stem in
+                !outcome.saved.contains { $0.name.lowercased() == stem }
+            }.count
+            return outcome
+        }.value
+
+        for saved in outcome.saved {
+            if let index = materials.firstIndex(where: { $0.name == saved.name && !$0.isBuiltIn }) {
+                materials[index].config = saved.config
+                materials[index].fileName = saved.fileName
+                imageCache[materials[index].id] = nil
+                selectedID = materials[index].id
             } else {
-                collect(name: url.lastPathComponent, data: data)
+                let material = FrameMaterial(
+                    id: UUID(), name: saved.name, fileName: saved.fileName,
+                    config: saved.config, isBuiltIn: false
+                )
+                materials.append(material)
+                selectedID = material.id
             }
         }
+        if !outcome.saved.isEmpty { persist() }
 
-        // 只有一个 png 和一个 cfg 时，哪怕名字对不上也当成一套
-        if pngs.count == 1, cfgs.count == 1,
-           let pngStem = pngs.keys.first, let cfgStem = cfgs.keys.first,
-           pngStem != cfgStem, let cfgData = cfgs[cfgStem] {
-            cfgs[pngStem] = cfgData
-            cfgs[cfgStem] = nil
-        }
-
-        var imported: [String] = []
-        var autoDetected: [String] = []
-        for (stem, png) in pngs.sorted(by: { $0.key < $1.key }) {
-            guard let image = UIImage(data: png.data),
-                  let cgImage = image.cgImage else {
-                errors.append("\(png.name) 不是有效图片")
-                continue
-            }
-            let pixelSize = CGSize(width: cgImage.width, height: cgImage.height)
-            var config: FrameConfig?
-            if let cfgData = cfgs[stem] {
-                config = CFGParser.parse(data: cfgData, imageSize: pixelSize)
-            }
-            if config == nil {
-                // 没 cfg 或 cfg 解析失败：按 PNG 透明挖孔自动识别屏幕区域
-                config = Self.detectScreenConfig(image: image)
-                autoDetected.append(png.name)
-            }
-            guard let finalConfig = config else {
-                errors.append("\(png.name) 无法确定屏幕区域")
-                continue
-            }
-            // 有些素材屏幕区是白屏而不是透明挖孔（如手握场景图），
-            // 导入时把屏幕区挖成透明，否则合成时白屏会盖住截图。
-            let storedImage = Self.punchScreenHoleIfOpaque(image: image, config: finalConfig)
-            // 统一存成 PNG（保留透明通道）
-            guard let pngData = storedImage.pngData() else {
-                errors.append("\(png.name) 转换 PNG 失败")
-                continue
-            }
-            if saveMaterial(name: png.name, pngData: pngData, config: finalConfig) {
-                imported.append(png.name)
-            } else {
-                errors.append("\(png.name) 保存失败")
-            }
-        }
-
-        let orphanCfgs = cfgs.keys.filter { pngs[$0] == nil }
         var message = ""
-        if imported.isEmpty {
+        if outcome.saved.isEmpty {
             message = "没有导入成功。请选择 png+cfg 成对文件、单个 png，或包含它们的 zip 压缩包。"
         } else {
-            message = "成功导入 \(imported.count) 套素材：\(imported.joined(separator: "、"))。"
-            if !autoDetected.isEmpty {
-                message += "\n其中 \(autoDetected.joined(separator: "、")) 没有可用 cfg，已按透明挖孔自动识别屏幕区域，可在素材库里微调。"
+            message = "成功导入 \(outcome.saved.count) 套素材。"
+            if outcome.saved.count <= 10 {
+                message += outcome.saved.map(\.name).joined(separator: "、") + "。"
+            }
+            if !outcome.autoDetected.isEmpty {
+                message += "\n其中 \(outcome.autoDetected.count) 套没有可用 cfg，已自动识别屏幕区域，可在素材库里微调。"
             }
         }
-        if !orphanCfgs.isEmpty {
-            message += "\n有 \(orphanCfgs.count) 个 cfg 没找到同名 png，已忽略。"
+        if outcome.orphanCfgCount > 0 {
+            message += "\n有 \(outcome.orphanCfgCount) 个 cfg 没找到同名 png，已忽略。"
         }
-        if !errors.isEmpty {
-            message += "\n" + errors.joined(separator: "\n")
+        if !outcome.errors.isEmpty {
+            message += "\n" + outcome.errors.prefix(10).joined(separator: "\n")
         }
         return message
     }
@@ -418,4 +501,20 @@ final class MaterialStore: ObservableObject {
         else { return fallback }
         return config
     }
+}
+
+
+/// 后台导入的结果（图片已写盘，这里只带元数据）。
+struct ImportOutcome {
+    var saved: [(name: String, fileName: String, config: FrameConfig)] = []
+    var autoDetected: [String] = []
+    var errors: [String] = []
+    var orphanCfgCount = 0
+}
+
+/// 导入进度桥：后台任务写、界面读。
+@MainActor
+final class ImportProgress: ObservableObject {
+    static let shared = ImportProgress()
+    @Published var text = ""
 }
