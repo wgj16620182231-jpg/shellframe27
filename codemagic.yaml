@@ -2,7 +2,7 @@ workflows:
   shellframe-ipa:
     name: ShellFrame IPA
     max_build_duration: 30
-    instance_type: mac_mini_m2
+    instance_type: mac_mini_m1
     environment:
       xcode: latest
     scripts:
