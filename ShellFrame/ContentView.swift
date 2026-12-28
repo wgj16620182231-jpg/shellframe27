@@ -113,6 +113,17 @@ private struct FramingView: View {
 
     // MARK: 预览
 
+    /// 预览直接用导出同一套合成逻辑渲染（透视贴合 + 防白边），
+    /// 保证预览看到的样子和保存出来的成品一致。视频用首帧预览。
+    private var previewKey: String {
+        let contentID = screenshot.map { "\(ObjectIdentifier($0))" }
+            ?? videoURL?.absoluteString ?? "none"
+        return [material?.id.uuidString ?? "none", contentID,
+                String(format: "%.3f|%.1f|%.1f", contentScale, offsetX, offsetY),
+                background.rawValue,
+                background == .custom ? "\(customColor)" : ""].joined(separator: "|")
+    }
+
     @ViewBuilder
     private var preview: some View {
         if let material, let frameImage {
@@ -125,52 +136,56 @@ private struct FramingView: View {
                 ZStack {
                     backgroundView
                         .frame(width: width, height: height)
-                    if let screenshot {
-                        Image(uiImage: screenshot)
+                    if let previewImage {
+                        Image(uiImage: previewImage)
                             .resizable()
-                            .scaledToFill()
-                            .frame(
-                                width: config.screenWidth * scale * contentScale,
-                                height: config.screenHeight * scale * contentScale
-                            )
-                            .clipped()
-                            .clipShape(RoundedRectangle(
-                                cornerRadius: config.cornerRadius * scale))
-                            .position(
-                                x: (config.screenX + config.screenWidth / 2) * scale + offsetX * scale,
-                                y: (config.screenY + config.screenHeight / 2) * scale + offsetY * scale
-                            )
-                    } else if let player {
-                        VideoPlayer(player: player)
-                            .frame(
-                                width: config.screenWidth * scale,
-                                height: config.screenHeight * scale
-                            )
-                            .clipShape(RoundedRectangle(
-                                cornerRadius: config.cornerRadius * scale))
-                            .scaleEffect(contentScale)
-                            .position(
-                                x: (config.screenX + config.screenWidth / 2) * scale + offsetX * scale,
-                                y: (config.screenY + config.screenHeight / 2) * scale + offsetY * scale
-                            )
+                            .frame(width: width, height: height)
                     } else {
-                        Text("选一张截图或一段录屏\n就会装进这个壳里")
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(.secondary)
-                            .position(x: width / 2, y: height / 2)
+                        Image(uiImage: frameImage)
+                            .resizable()
+                            .frame(width: width, height: height)
+                        if !hasContent {
+                            Text("选一张截图或一段录屏\n就会装进这个壳里")
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    Image(uiImage: frameImage)
-                        .resizable()
-                        .frame(width: width, height: height)
-                        .allowsHitTesting(false)
+                    if videoURL != nil && previewImage != nil {
+                        Text("视频预览为首帧，导出是完整视频")
+                            .font(.caption2)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.black.opacity(0.55), in: Capsule())
+                            .foregroundStyle(.white)
+                            .position(x: width / 2, y: height - 18)
+                    }
                 }
                 .frame(width: width, height: height)
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
             .frame(height: 540)
+            .task(id: previewKey) { await renderPreview() }
         } else {
             Text("暂无素材").foregroundStyle(.secondary)
         }
+    }
+
+    private func renderPreview() async {
+        guard let material, let frameImage else { previewImage = nil; return }
+        let content = screenshot ?? videoThumbnail
+        guard let content else { previewImage = nil; return }
+        let config = material.config
+        let bg = backgroundUIColor
+        let scale = contentScale, ox = offsetX, oy = offsetY
+        // 滑杆拖动时稍等一下再渲染，避免连续渲染卡顿
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        if Task.isCancelled { return }
+        let rendered = await Task.detached(priority: .userInitiated) {
+            Compositor.renderImage(
+                screenshot: content, frameImage: frameImage, config: config,
+                background: bg, contentScale: scale,
+                contentOffsetX: ox, contentOffsetY: oy, maxDimension: 1000)
+        }.value
+        if !Task.isCancelled { previewImage = rendered }
     }
 
     @ViewBuilder
@@ -340,6 +355,7 @@ private struct FramingView: View {
             screenshot = image
             videoURL = nil
             player = nil
+            videoThumbnail = nil
         } else {
             message = "这张图片读取失败，换一张试试。"
         }
@@ -360,7 +376,14 @@ private struct FramingView: View {
         let newPlayer = AVPlayer(url: url)
         newPlayer.isMuted = true
         player = newPlayer
-        newPlayer.play()
+        videoThumbnail = nil
+        Task {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            if let cg = try? await generator.image(at: .zero).image {
+                videoThumbnail = UIImage(cgImage: cg)
+            }
+        }
     }
 
     private func handleMediaImport(_ result: Result<[URL], Error>) {
@@ -380,6 +403,7 @@ private struct FramingView: View {
             screenshot = image
             videoURL = nil
             player = nil
+            videoThumbnail = nil
         } else {
             message = "这个文件读不出来，请选图片或视频文件。"
         }
@@ -488,6 +512,8 @@ private struct MaterialLibraryView: View {
     @State private var message: String?
     @State private var editing: FrameMaterial?
     @State private var shareItem: ShareItem?
+    @State private var previewImage: UIImage?
+    @State private var videoThumbnail: UIImage?
 
     var body: some View {
         NavigationStack {
@@ -496,7 +522,7 @@ private struct MaterialLibraryView: View {
                     Button {
                         showingImporter = true
                     } label: {
-                        Label("导入套壳素材（v1.4）", systemImage: "square.and.arrow.down")
+                        Label("导入套壳素材（v1.5）", systemImage: "square.and.arrow.down")
                     }
                     Text("支持越狱设备用的 cfg+png 成对素材：可多选成对文件一起导入，也可把多套素材打成一个 zip 压缩包导入；只有 png 时会自动识别屏幕挖孔。")
                         .font(.caption)
@@ -643,7 +669,7 @@ private struct HelpView: View {
                     Text("cfg 兼容 key=value、JSON、plist、纯数字等常见写法；cfg 里尺寸写错会自动按 PNG 实际尺寸修复。识别不准时到素材库里微调屏幕区域。")
                 }
                 Section("版本") {
-                    Text("套壳工坊 v1.4（修复白边）")
+                    Text("套壳工坊 v1.5（预览与导出一致：白边/斜放贴合）")
                 }
                 Section("关于 iOS 27") {
                     Text("本 App 用系统公开接口开发，最低支持 iOS 17，在 iOS 27 上可正常运行。非越狱设备安装 IPA 需要用自己的 Apple ID 或证书签名（AltStore / SideStore / 证书签名工具均可）。")

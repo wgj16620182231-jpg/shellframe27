@@ -17,10 +17,10 @@ enum Compositor {
         background: UIColor?,
         contentScale: Double,
         contentOffsetX: Double,
-        contentOffsetY: Double
+        contentOffsetY: Double,
+        maxDimension: Double = 4096
     ) -> UIImage {
-        // 限制最大边长，避免超大素材爆内存
-        let maxDimension = 4096.0
+        // 限制最大边长，避免超大素材爆内存；预览传小尺寸快速渲染
         let longest = max(config.canvasWidth, config.canvasHeight)
         let factor = longest > maxDimension ? maxDimension / longest : 1
         let cfg = config.scaled(by: factor)
