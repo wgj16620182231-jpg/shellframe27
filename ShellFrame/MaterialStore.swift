@@ -372,16 +372,6 @@ final class MaterialStore: ObservableObject {
             let fileName = builtIn.name + ".png"
             let url = framesDirectory.appendingPathComponent(fileName)
             guard (try? pngData.write(to: url, options: .atomic)) != nil else { continue }
-            if let idx = materials.firstIndex(where: { $0.name == entry.name }) {
-                materials[idx].fileName = fileName
-                materials[idx].config = FrameConfig(
-                    canvasWidth: entry.canvasWidth, canvasHeight: entry.canvasHeight,
-                    screenX: entry.screenX, screenY: entry.screenY,
-                    screenWidth: entry.screenWidth, screenHeight: entry.screenHeight,
-                    cornerRadius: entry.cornerRadius
-                )
-                continue
-            }
             materials.insert(
                 FrameMaterial(id: UUID(), name: builtIn.name, fileName: fileName,
                               config: config, isBuiltIn: true),
@@ -466,9 +456,26 @@ final class MaterialStore: ObservableObject {
         return renderer.image { rendererContext in
             image.draw(in: CGRect(origin: .zero, size: pixelSize))
             rendererContext.cgContext.setBlendMode(.clear)
-            UIBezierPath(
-                roundedRect: config.screenRect, cornerRadius: config.cornerRadius
-            ).fill()
+            // 挖孔向外扩一圈，吃掉素材白屏边缘，避免套壳后露白边
+            if let quad = config.quad, quad.count == 8 {
+                let cx = (quad[0] + quad[2] + quad[4] + quad[6]) / 4
+                let cy = (quad[1] + quad[3] + quad[5] + quad[7]) / 4
+                let path = UIBezierPath()
+                for i in 0..<4 {
+                    let px = cx + (quad[i * 2] - cx) * 1.02
+                    let py = cy + (quad[i * 2 + 1] - cy) * 1.02
+                    if i == 0 { path.move(to: CGPoint(x: px, y: py)) }
+                    else { path.addLine(to: CGPoint(x: px, y: py)) }
+                }
+                path.close()
+                path.fill()
+            } else {
+                let expand = max(4, config.screenWidth * 0.018)
+                UIBezierPath(
+                    roundedRect: config.screenRect.insetBy(dx: -expand, dy: -expand),
+                    cornerRadius: config.cornerRadius + expand
+                ).fill()
+            }
         }
     }
 

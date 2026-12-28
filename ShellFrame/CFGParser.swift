@@ -171,6 +171,7 @@ enum CFGParser {
         let genericH = pick(["height", "h", "高", "高度"])
 
         var cornerOrigin: (Double, Double)?
+        var quadCorners: [Double]?
         var canvasW = explicitCanvasW
         var canvasH = explicitCanvasH
         var screenW = explicitScreenW
@@ -203,6 +204,11 @@ enum CFGParser {
             }
             // x/y 在下面赋值，这里先存入待用变量
             cornerOrigin = (ltX, ltY)
+            if let rtX = pick(["righttopx"]), let rtY = pick(["righttopy"]),
+               let rbX = pick(["rightbottomx"]), let rbY = pick(["rightbottomy"]),
+               let lbX = pick(["leftbottomx"]), let lbY = pick(["leftbottomy"]) {
+                quadCorners = [ltX, ltY, rtX, rtY, rbX, rbY, lbX, lbY]
+            }
         }
 
         var x = pick(["screenx", "x", "left", "offsetx", "insetleft", "paddingleft",
@@ -272,6 +278,22 @@ enum CFGParser {
 
         if config.cornerRadius <= 0 {
             config.cornerRadius = config.screenWidth * 0.135
+        }
+        // 四角坐标跟随同样的横纵轴缩放；明显倾斜时保留做透视贴合
+        if let quadCorners, quadCorners.count == 8 {
+            let fx = Double(imageSize.width) / cw
+            let fy = Double(imageSize.height) / ch
+            let q = quadCorners.enumerated().map { $0.offset % 2 == 0 ? $0.element * fx : $0.element * fy }
+            let tilt = max(abs(q[1] - q[3]), abs(q[7] - q[5]),
+                           abs(q[0] - q[6]), abs(q[2] - q[4]))
+            if tilt > config.screenWidth * 0.01 {
+                config.quad = q
+                // 屏幕区改成四角外框，方便预览与微调
+                config.screenX = min(q[0], q[2], q[4], q[6])
+                config.screenY = min(q[1], q[3], q[5], q[7])
+                config.screenWidth = max(q[0], q[2], q[4], q[6]) - config.screenX
+                config.screenHeight = max(q[1], q[3], q[5], q[7]) - config.screenY
+            }
         }
         return config.isValid ? config : nil
     }

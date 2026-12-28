@@ -10,6 +10,9 @@ struct FrameConfig: Codable, Equatable {
     var screenWidth: Double
     var screenHeight: Double
     var cornerRadius: Double
+    /// 屏幕四角坐标 [左上x,左上y, 右上x,右上y, 右下x,右下y, 左下x,左下y]，
+    /// 手机斜放/透视的素材用它做透视贴合；正放素材为 nil。
+    var quad: [Double]?
 
     var canvasSize: CGSize { CGSize(width: canvasWidth, height: canvasHeight) }
     var screenRect: CGRect {
@@ -33,7 +36,8 @@ struct FrameConfig: Codable, Equatable {
             screenY: screenY * factor,
             screenWidth: screenWidth * factor,
             screenHeight: screenHeight * factor,
-            cornerRadius: cornerRadius * factor
+            cornerRadius: cornerRadius * factor,
+            quad: quad?.map { $0 * factor }
         )
     }
 

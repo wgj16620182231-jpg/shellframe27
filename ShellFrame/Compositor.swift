@@ -26,31 +26,94 @@ enum Compositor {
         let cfg = config.scaled(by: factor)
         let canvas = cfg.canvasSize
 
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = background != nil
-        let renderer = UIGraphicsImageRenderer(size: canvas, format: format)
-        return renderer.image { context in
-            if let background {
-                background.setFill()
-                context.fill(CGRect(origin: .zero, size: canvas))
-            }
-            // 截图按 aspect-fill 填入屏幕区，圆角裁剪
-            let screenRect = cfg.screenRect
-            context.cgContext.saveGState()
-            UIBezierPath(roundedRect: screenRect, cornerRadius: cfg.cornerRadius).addClip()
-            let drawRect = aspectFillRect(
-                contentSize: screenshot.size,
-                in: screenRect,
+        let ciContext = CIContext()
+        let canvasRect = CGRect(origin: .zero, size: canvas)
+        var composed = background.map {
+            CIImage(color: CIColor(cgColor: $0.cgColor)).cropped(to: canvasRect)
+        } ?? CIImage.empty().cropped(to: canvasRect)
+        if let shotCG = screenshot.cgImage {
+            let content = warpedContent(
+                CIImage(cgImage: shotCG), config: cfg, canvasHeight: canvas.height,
                 scale: contentScale,
-                offsetX: contentOffsetX * factor,
-                offsetY: contentOffsetY * factor
+                offsetX: contentOffsetX * factor, offsetY: contentOffsetY * factor
             )
-            screenshot.draw(in: drawRect)
-            context.cgContext.restoreGState()
-            // 外壳盖在最上面
-            frameImage.draw(in: CGRect(origin: .zero, size: canvas))
+            composed = content.composited(over: composed)
         }
+        if let frameCG = frameImage.cgImage {
+            let frameCI = CIImage(cgImage: frameCG).transformed(by: CGAffineTransform(
+                scaleX: canvas.width / CGFloat(frameCG.width),
+                y: canvas.height / CGFloat(frameCG.height)
+            ))
+            composed = frameCI.composited(over: composed)
+        }
+        composed = composed.cropped(to: canvasRect)
+        if let cg = ciContext.createCGImage(composed, from: canvasRect) {
+            return UIImage(cgImage: cg)
+        }
+        return screenshot
+    }
+
+    /// 把画面 aspect-fill 到屏幕区；素材带四角坐标（手机斜放）时做透视变形贴合，
+    /// 否则放进屏幕矩形并向外扩一点藏到边框下防白边。返回 CoreImage 坐标的结果。
+    static func warpedContent(
+        _ content: CIImage, config: FrameConfig, canvasHeight: CGFloat,
+        scale: Double, offsetX: Double, offsetY: Double
+    ) -> CIImage {
+        let extent = content.extent
+        guard extent.width > 0, extent.height > 0 else { return CIImage.empty() }
+        // 屏幕的实际宽高（四角边长平均），画面先填满这个尺寸再变形
+        var screenW = config.screenWidth
+        var screenH = config.screenHeight
+        if let q = config.quad, q.count == 8 {
+            func dist(_ a: Int, _ b: Int) -> Double {
+                hypot(q[a * 2] - q[b * 2], q[a * 2 + 1] - q[b * 2 + 1])
+            }
+            screenW = (dist(0, 1) + dist(3, 2)) / 2
+            screenH = (dist(0, 3) + dist(1, 2)) / 2
+        }
+        let target = CGRect(x: 0, y: 0, width: screenW, height: screenH)
+        let fill = aspectFillRect(
+            contentSize: extent.size, in: target,
+            scale: scale, offsetX: offsetX, offsetY: -offsetY
+        )
+        var placed = content
+            .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .transformed(by: CGAffineTransform(
+                scaleX: fill.width / extent.width, y: fill.height / extent.height))
+            .transformed(by: CGAffineTransform(translationX: fill.minX, y: fill.minY))
+            .cropped(to: target)
+
+        if let q = config.quad, q.count == 8 {
+            // 四角向外扩 1.5%，边缘藏到边框底下
+            let cx = (q[0] + q[2] + q[4] + q[6]) / 4
+            let cy = (q[1] + q[3] + q[5] + q[7]) / 4
+            func point(_ i: Int) -> CIVector {
+                let px = cx + (q[i * 2] - cx) * 1.015
+                let py = cy + (q[i * 2 + 1] - cy) * 1.015
+                return CIVector(x: px, y: Double(canvasHeight) - py)
+            }
+            placed = placed.applyingFilter("CIPerspectiveTransform", parameters: [
+                "inputTopLeft": point(0),
+                "inputTopRight": point(1),
+                "inputBottomRight": point(2),
+                "inputBottomLeft": point(3),
+            ])
+        } else {
+            let bleed = max(2, config.screenWidth * 0.012)
+            let rectCI = CGRect(
+                x: config.screenX - bleed,
+                y: Double(canvasHeight) - config.screenY - config.screenHeight - bleed,
+                width: config.screenWidth + bleed * 2,
+                height: config.screenHeight + bleed * 2
+            )
+            placed = placed
+                .transformed(by: CGAffineTransform(
+                    scaleX: rectCI.width / target.width,
+                    y: rectCI.height / target.height))
+                .transformed(by: CGAffineTransform(
+                    translationX: rectCI.minX, y: rectCI.minY))
+        }
+        return placed
     }
 
     static func aspectFillRect(
@@ -257,24 +320,13 @@ enum Compositor {
                        let exif = CGImagePropertyOrientation(rawValue: UInt32(orientation)) {
                         videoCI = videoCI.oriented(exif)
                     }
-                    let extent = videoCI.extent
-                    guard extent.width > 0, extent.height > 0 else { continue }
-                    videoCI = videoCI
-                        .transformed(by: CGAffineTransform(
-                            translationX: -extent.minX, y: -extent.minY))
-                        .transformed(by: CGAffineTransform(
-                            scaleX: fillRect.width / extent.width,
-                            y: fillRect.height / extent.height))
-                        .transformed(by: CGAffineTransform(
-                            translationX: fillRect.minX, y: fillRect.minY))
-
-                    // 圆角蒙版裁剪后叠到背景上，再盖外壳
-                    let masked = videoCI.applyingFilter("CIBlendWithMask", parameters: [
-                        kCIInputBackgroundImageKey: CIImage.empty(),
-                        kCIInputMaskImageKey: maskImage,
-                    ])
+                    let warped = warpedContent(
+                        videoCI, config: config, canvasHeight: outputSize.height,
+                        scale: contentScale,
+                        offsetX: contentOffsetX, offsetY: contentOffsetY
+                    )
                     let composed = frameCI
-                        .composited(over: masked.composited(over: backgroundImage))
+                        .composited(over: warped.composited(over: backgroundImage))
                         .cropped(to: canvasRect)
 
                     var outputBuffer: CVPixelBuffer?
