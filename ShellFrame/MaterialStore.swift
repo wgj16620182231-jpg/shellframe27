@@ -326,13 +326,23 @@ final class MaterialStore: ObservableObject {
               let data = try? Data(contentsOf: manifestURL),
               let entries = try? JSONDecoder().decode([BuiltinManifestEntry].self, from: data)
         else { return }
-        for entry in entries where !materials.contains(where: { $0.name == entry.name }) {
+        for entry in entries {
             let base = (entry.file as NSString).deletingPathExtension
             guard let imageURL = Bundle.main.url(forResource: base, withExtension: "png"),
                   let pngData = try? Data(contentsOf: imageURL) else { continue }
             let fileName = entry.name + ".png"
             guard (try? pngData.write(to: framesDirectory.appendingPathComponent(fileName),
                                       options: .atomic)) != nil else { continue }
+            if let idx = materials.firstIndex(where: { $0.name == entry.name }) {
+                materials[idx].fileName = fileName
+                materials[idx].config = FrameConfig(
+                    canvasWidth: entry.canvasWidth, canvasHeight: entry.canvasHeight,
+                    screenX: entry.screenX, screenY: entry.screenY,
+                    screenWidth: entry.screenWidth, screenHeight: entry.screenHeight,
+                    cornerRadius: entry.cornerRadius
+                )
+                continue
+            }
             materials.insert(
                 FrameMaterial(
                     id: UUID(), name: entry.name, fileName: fileName,
@@ -362,6 +372,16 @@ final class MaterialStore: ObservableObject {
             let fileName = builtIn.name + ".png"
             let url = framesDirectory.appendingPathComponent(fileName)
             guard (try? pngData.write(to: url, options: .atomic)) != nil else { continue }
+            if let idx = materials.firstIndex(where: { $0.name == entry.name }) {
+                materials[idx].fileName = fileName
+                materials[idx].config = FrameConfig(
+                    canvasWidth: entry.canvasWidth, canvasHeight: entry.canvasHeight,
+                    screenX: entry.screenX, screenY: entry.screenY,
+                    screenWidth: entry.screenWidth, screenHeight: entry.screenHeight,
+                    cornerRadius: entry.cornerRadius
+                )
+                continue
+            }
             materials.insert(
                 FrameMaterial(id: UUID(), name: builtIn.name, fileName: fileName,
                               config: config, isBuiltIn: true),
