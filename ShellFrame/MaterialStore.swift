@@ -319,7 +319,38 @@ final class MaterialStore: ObservableObject {
 
     // MARK: - 内置壳
 
+    /// 把 App 包内预置的套壳素材种进素材库（只种缺失的，不覆盖用户调整）。
+    private func seedBundleMaterials() {
+        guard let manifestURL = Bundle.main.url(forResource: "builtin-manifest",
+                                                withExtension: "json"),
+              let data = try? Data(contentsOf: manifestURL),
+              let entries = try? JSONDecoder().decode([BuiltinManifestEntry].self, from: data)
+        else { return }
+        for entry in entries where !materials.contains(where: { $0.name == entry.name }) {
+            let base = (entry.file as NSString).deletingPathExtension
+            guard let imageURL = Bundle.main.url(forResource: base, withExtension: "png"),
+                  let pngData = try? Data(contentsOf: imageURL) else { continue }
+            let fileName = entry.name + ".png"
+            guard (try? pngData.write(to: framesDirectory.appendingPathComponent(fileName),
+                                      options: .atomic)) != nil else { continue }
+            materials.insert(
+                FrameMaterial(
+                    id: UUID(), name: entry.name, fileName: fileName,
+                    config: FrameConfig(
+                        canvasWidth: entry.canvasWidth, canvasHeight: entry.canvasHeight,
+                        screenX: entry.screenX, screenY: entry.screenY,
+                        screenWidth: entry.screenWidth, screenHeight: entry.screenHeight,
+                        cornerRadius: entry.cornerRadius
+                    ),
+                    isBuiltIn: true
+                ),
+                at: 0
+            )
+        }
+    }
+
     private func ensureBuiltIns() {
+        seedBundleMaterials()
         let builtIns: [(name: String, body: UIColor)] = [
             ("内置·黑钛", UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 1)),
             ("内置·白钛", UIColor(red: 0.92, green: 0.92, blue: 0.94, alpha: 1)),
@@ -525,4 +556,18 @@ struct ImportOutcome {
 final class ImportProgress: ObservableObject {
     static let shared = ImportProgress()
     @Published var text = ""
+}
+
+
+/// App 包内预置素材清单（用户提供的套壳素材，已预先挖好屏幕透明区）。
+struct BuiltinManifestEntry: Decodable {
+    var name: String
+    var file: String
+    var canvasWidth: Double
+    var canvasHeight: Double
+    var screenX: Double
+    var screenY: Double
+    var screenWidth: Double
+    var screenHeight: Double
+    var cornerRadius: Double
 }

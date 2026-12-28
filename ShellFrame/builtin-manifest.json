@@ -1,0 +1,57 @@
+[
+ {
+  "name": "17pm手握无岛",
+  "file": "builtin-hand.png",
+  "canvasWidth": 1260,
+  "canvasHeight": 2007,
+  "screenX": 210.9,
+  "screenY": 124.8,
+  "screenWidth": 814.9,
+  "screenHeight": 1770.1,
+  "cornerRadius": 110.0
+ },
+ {
+  "name": "MK27",
+  "file": "builtin-mk27.png",
+  "canvasWidth": 1260,
+  "canvasHeight": 2239,
+  "screenX": 137.0,
+  "screenY": 153.4,
+  "screenWidth": 753.9,
+  "screenHeight": 1667.4,
+  "cornerRadius": 101.8
+ },
+ {
+  "name": "WCR套壳模板02",
+  "file": "builtin-wcr02.png",
+  "canvasWidth": 1260,
+  "canvasHeight": 2304,
+  "screenX": 101.4,
+  "screenY": 285.4,
+  "screenWidth": 713.7,
+  "screenHeight": 1551.1,
+  "cornerRadius": 96.3
+ },
+ {
+  "name": "Yの简约套壳3",
+  "file": "builtin-simple3.png",
+  "canvasWidth": 1260,
+  "canvasHeight": 2732,
+  "screenX": 133.1,
+  "screenY": 296.3,
+  "screenWidth": 995.8,
+  "screenHeight": 2158.8,
+  "cornerRadius": 134.4
+ },
+ {
+  "name": "空壳浅色",
+  "file": "builtin-light.png",
+  "canvasWidth": 1260,
+  "canvasHeight": 2728,
+  "screenX": 127.8,
+  "screenY": 255.5,
+  "screenWidth": 1008.0,
+  "screenHeight": 2217.9,
+  "cornerRadius": 136.1
+ }
+]

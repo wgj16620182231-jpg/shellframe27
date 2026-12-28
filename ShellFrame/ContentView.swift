@@ -496,7 +496,7 @@ private struct MaterialLibraryView: View {
                     Button {
                         showingImporter = true
                     } label: {
-                        Label("导入套壳素材（v1.2）", systemImage: "square.and.arrow.down")
+                        Label("导入套壳素材（v1.3）", systemImage: "square.and.arrow.down")
                     }
                     Text("支持越狱设备用的 cfg+png 成对素材：可多选成对文件一起导入，也可把多套素材打成一个 zip 压缩包导入；只有 png 时会自动识别屏幕挖孔。")
                         .font(.caption)
@@ -643,7 +643,7 @@ private struct HelpView: View {
                     Text("cfg 兼容 key=value、JSON、plist、纯数字等常见写法；cfg 里尺寸写错会自动按 PNG 实际尺寸修复。识别不准时到素材库里微调屏幕区域。")
                 }
                 Section("版本") {
-                    Text("套壳工坊 v1.2（修复文件导入）")
+                    Text("套壳工坊 v1.3（内置 5 套素材）")
                 }
                 Section("关于 iOS 27") {
                     Text("本 App 用系统公开接口开发，最低支持 iOS 17，在 iOS 27 上可正常运行。非越狱设备安装 IPA 需要用自己的 Apple ID 或证书签名（AltStore / SideStore / 证书签名工具均可）。")
