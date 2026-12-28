@@ -380,7 +380,7 @@ final class MaterialStore: ObservableObject {
     }
 
     /// 屏幕区中心不透明时，把屏幕圆角区清成透明；已是透明挖孔则原样返回。
-    static func punchScreenHoleIfOpaque(image: UIImage, config: FrameConfig) -> UIImage {
+    nonisolated static func punchScreenHoleIfOpaque(image: UIImage, config: FrameConfig) -> UIImage {
         guard let cgImage = image.cgImage else { return image }
         let pixelSize = CGSize(width: cgImage.width, height: cgImage.height)
         // 采样屏幕区中心像素的 alpha
@@ -416,7 +416,7 @@ final class MaterialStore: ObservableObject {
     // MARK: - 透明挖孔识别
 
     /// 找 PNG 里被机身包围的透明区域（屏幕挖孔），排除画布边缘的透明区。
-    static func detectScreenConfig(image: UIImage) -> FrameConfig? {
+    nonisolated static func detectScreenConfig(image: UIImage) -> FrameConfig? {
         guard let cgImage = image.cgImage else { return nil }
         let pixelWidth = cgImage.width
         let pixelHeight = cgImage.height
