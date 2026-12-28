@@ -171,7 +171,7 @@ enum Compositor {
         let frameRate = try await videoTrack.load(.nominalFrameRate)
 
         // 输出尺寸：偶数边长，最大边 2560
-        let maxDimension = 2560.0
+        let maxDimension = 1920.0
         let longest = max(config.canvasWidth, config.canvasHeight)
         let factor = longest > maxDimension ? maxDimension / longest : 1
         var cfg = config.scaled(by: factor)
@@ -342,7 +342,9 @@ enum Compositor {
                     }
                     ciContext.render(composed, to: buffer, bounds: canvasRect,
                                      colorSpace: CGColorSpaceCreateDeviceRGB())
-                    if !adaptor.append(buffer, withPresentationTime: outputPTS) {
+                    let appended = adaptor.append(buffer, withPresentationTime: outputPTS)
+                    ciContext.clearCaches()
+                    if !appended {
                         failure = VideoError.writerFailed
                         finished = true
                         writerInput.markAsFinished()
