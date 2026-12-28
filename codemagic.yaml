@@ -1,0 +1,39 @@
+workflows:
+  shellframe-ipa:
+    name: ShellFrame IPA
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate project
+        script: xcodegen generate
+      - name: Build unsigned
+        script: |
+          xcodebuild \
+            -project ShellFrame.xcodeproj \
+            -scheme ShellFrame \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Package IPA
+        script: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/ShellFrame.app Payload/
+          zip -r ShellFrame-unsigned.ipa Payload
+          ls -lh ShellFrame-unsigned.ipa
+      - name: Upload IPA for download
+        script: |
+          echo "Uploading IPA..."
+          curl -s -F "file=@ShellFrame-unsigned.ipa" https://0x0.st || true
+          echo ""
+          curl -s -F "reqtype=fileupload" -F "fileToUpload=@ShellFrame-unsigned.ipa" https://catbox.moe/user/api.php || true
+          echo ""
+    artifacts:
+      - ShellFrame-unsigned.ipa
