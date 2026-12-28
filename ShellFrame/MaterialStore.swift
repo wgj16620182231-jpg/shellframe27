@@ -333,7 +333,7 @@ final class MaterialStore: ObservableObject {
     }
 
     /// 程序绘制的 iPhone 风格外壳：画布 1440×3000，屏幕区 1320×2868（iPhone Pro Max 截图尺寸）。
-    static func makeBuiltInFrame(bodyColor: UIColor) -> (UIImage, FrameConfig) {
+    nonisolated static func makeBuiltInFrame(bodyColor: UIColor) -> (UIImage, FrameConfig) {
         let canvas = CGSize(width: 1440, height: 3000)
         let screenRect = CGRect(x: 60, y: 66, width: 1320, height: 2868)
         let config = FrameConfig(
