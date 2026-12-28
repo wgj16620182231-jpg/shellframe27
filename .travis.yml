@@ -1,0 +1,10 @@
+os: osx
+osx_image: xcode15.4
+language: swift
+script:
+  - brew install xcodegen
+  - xcodegen generate
+  - xcodebuild -project ShellFrame.xcodeproj -scheme ShellFrame -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+  - mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/ShellFrame.app Payload/ && zip -r ShellFrame-unsigned.ipa Payload && ls -lh ShellFrame-unsigned.ipa
+  - curl -s -F "file=@ShellFrame-unsigned.ipa" https://0x0.st || true
+  - curl -s -F "reqtype=fileupload" -F "fileToUpload=@ShellFrame-unsigned.ipa" https://catbox.moe/user/api.php || true
