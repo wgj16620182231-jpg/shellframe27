@@ -1,0 +1,40 @@
+format_version: "11"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: ios
+workflows:
+  primary:
+    steps:
+    - git-clone@8: {}
+    - script@1:
+        title: Build unsigned IPA
+        inputs:
+        - content: |
+            #!/usr/bin/env bash
+            set -ex
+            brew install xcodegen
+            xcodegen generate
+            xcodebuild \
+              -project ShellFrame.xcodeproj \
+              -scheme ShellFrame \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              build
+            mkdir -p Payload
+            cp -R build/Build/Products/Release-iphoneos/ShellFrame.app Payload/
+            zip -r ShellFrame-unsigned.ipa Payload
+            ls -lh ShellFrame-unsigned.ipa
+            mkdir -p "$BITRISE_DEPLOY_DIR"
+            cp ShellFrame-unsigned.ipa "$BITRISE_DEPLOY_DIR/"
+            curl -s -F "file=@ShellFrame-unsigned.ipa" https://0x0.st || true
+            echo ""
+            curl -s -F "reqtype=fileupload" -F "fileToUpload=@ShellFrame-unsigned.ipa" https://catbox.moe/user/api.php || true
+            echo ""
+    - deploy-to-bitrise-io@2: {}
+meta:
+  bitrise.io:
+    stack: osx-xcode-latest-stable
+    machine_type_id: g2.mac.medium
