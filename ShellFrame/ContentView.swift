@@ -90,19 +90,17 @@ private struct FramingView: View {
             .sheet(item: $shareItem) { item in
                 ActivityView(items: item.items)
             }
-            .fileImporter(
-                isPresented: $showingMediaImporter,
-                allowedContentTypes: [.image, .movie],
-                allowsMultipleSelection: false
-            ) { result in
-                handleMediaImport(result)
+            .sheet(isPresented: $showingMediaImporter) {
+                DocumentPicker(contentTypes: [.image, .movie], allowsMultipleSelection: false) { urls in
+                    handleMediaImport(.success(urls))
+                }
+                .ignoresSafeArea()
             }
-            .fileImporter(
-                isPresented: $showingMaterialImporter,
-                allowedContentTypes: materialTypes,
-                allowsMultipleSelection: true
-            ) { result in
-                handleMaterialImport(result)
+            .sheet(isPresented: $showingMaterialImporter) {
+                DocumentPicker(contentTypes: [.data], allowsMultipleSelection: true) { urls in
+                    handleMaterialImport(.success(urls))
+                }
+                .ignoresSafeArea()
             }
             .onChange(of: imagePickerItem) { _, item in
                 Task { await loadScreenshot(item) }
@@ -112,8 +110,6 @@ private struct FramingView: View {
             }
         }
     }
-
-    private var materialTypes: [UTType] { [.data] }
 
     // MARK: 预览
 
@@ -500,7 +496,7 @@ private struct MaterialLibraryView: View {
                     Button {
                         showingImporter = true
                     } label: {
-                        Label("导入套壳素材", systemImage: "square.and.arrow.down")
+                        Label("导入套壳素材（v1.2）", systemImage: "square.and.arrow.down")
                     }
                     Text("支持越狱设备用的 cfg+png 成对素材：可多选成对文件一起导入，也可把多套素材打成一个 zip 压缩包导入；只有 png 时会自动识别屏幕挖孔。")
                         .font(.caption)
@@ -551,14 +547,11 @@ private struct MaterialLibraryView: View {
             }
             .navigationTitle("素材库")
             .overlay { if store.isImporting { ImportProgressView() } }
-            .fileImporter(
-                isPresented: $showingImporter,
-                allowedContentTypes: materialTypes,
-                allowsMultipleSelection: true
-            ) { result in
-                if case .success(let urls) = result {
+            .sheet(isPresented: $showingImporter) {
+                DocumentPicker(contentTypes: [.data], allowsMultipleSelection: true) { urls in
                     Task { message = await store.importFiles(urls: urls) }
                 }
+                .ignoresSafeArea()
             }
             .alert("提示", isPresented: Binding(
                 get: { message != nil },
@@ -649,6 +642,9 @@ private struct HelpView: View {
                     Text("导入方式任选其一：\n· 把多套 png+cfg 打成一个 zip 压缩包导入\n· 在文件选择器里多选成对的 png 和 cfg\n· 只有 png 也能导入，会自动识别透明挖孔")
                     Text("cfg 兼容 key=value、JSON、plist、纯数字等常见写法；cfg 里尺寸写错会自动按 PNG 实际尺寸修复。识别不准时到素材库里微调屏幕区域。")
                 }
+                Section("版本") {
+                    Text("套壳工坊 v1.2（修复文件导入）")
+                }
                 Section("关于 iOS 27") {
                     Text("本 App 用系统公开接口开发，最低支持 iOS 17，在 iOS 27 上可正常运行。非越狱设备安装 IPA 需要用自己的 Apple ID 或证书签名（AltStore / SideStore / 证书签名工具均可）。")
                 }
@@ -673,6 +669,48 @@ private struct ImportProgressView: View {
             .padding(24)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             .padding(.horizontal, 40)
+        }
+    }
+}
+
+
+/// 系统原生文件选择器（UIDocumentPickerViewController）。
+/// SwiftUI fileImporter 在 iOS 27 上多处共存时回调可能不触发，故改用 UIKit 版；
+/// asCopy: true 把选中文件复制进 App 沙盒，避免安全作用域权限问题。
+private struct DocumentPicker: UIViewControllerRepresentable {
+    var contentTypes: [UTType]
+    var allowsMultipleSelection: Bool
+    var onPick: ([URL]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: contentTypes, asCopy: true
+        )
+        picker.allowsMultipleSelection = allowsMultipleSelection
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: DocumentPicker
+        init(parent: DocumentPicker) { self.parent = parent }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController,
+                            didPickDocumentsAt urls: [URL]) {
+            parent.dismiss()
+            // 等选择器完全收起再回调，避免结果提示被吞
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                self.parent.onPick(urls)
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.dismiss()
         }
     }
 }

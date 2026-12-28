@@ -89,11 +89,19 @@ final class MaterialStore: ObservableObject {
                         continue
                     }
                     do {
-                        try ZipReader.forEachEntry(in: data) { entry in
+                        // 第一遍只解压 cfg，图片只计数，避免大包重复解压
+                        try ZipReader.forEachEntry(in: data, decompress: { name in
+                            ["cfg", "json", "plist", "txt", "ini"].contains(
+                                (name as NSString).pathExtension.lowercased())
+                        }) { entry in
                             switch sniffKind(name: entry.name, data: entry.data) {
                             case "cfg": cfgs[stemOf(entry.name)] = entry.data
                             case "image": imageTotal += 1
-                            default: break
+                            default:
+                                if ["png", "jpg", "jpeg", "heic", "webp"].contains(
+                                    (entry.name as NSString).pathExtension.lowercased()) {
+                                    imageTotal += 1
+                                }
                             }
                         }
                     } catch {

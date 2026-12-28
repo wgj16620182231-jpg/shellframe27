@@ -28,7 +28,9 @@ enum ZipReader {
     }
 
     /// 逐个条目回调，避免把整个素材包（可能几百 MB）全部载入内存。
-    static func forEachEntry(in data: Data, _ handler: (Entry) -> Void) throws {
+    static func forEachEntry(in data: Data,
+                             decompress: (String) -> Bool = { _ in true },
+                             _ handler: (Entry) -> Void) throws {
         let bytes = [UInt8](data)
         guard bytes.count > 22 else { throw ZipError.notZip }
 
@@ -94,6 +96,10 @@ enum ZipReader {
             guard dataStart + compressedSize <= bytes.count else { throw ZipError.corrupt }
             let compressed = Array(bytes[dataStart..<(dataStart + compressedSize)])
 
+            guard decompress(name) else {
+                handler(Entry(name: name, data: Data()))
+                continue
+            }
             let entryData: Data
             switch method {
             case 0: // store
