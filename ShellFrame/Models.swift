@@ -64,6 +64,56 @@ struct FrameMaterial: Identifiable, Codable, Equatable {
     var isBuiltIn: Bool
 }
 
+// MARK: - 后期录屏轨迹
+
+/// 轨迹标记类型：点击（扩散圆圈）/ 滑动（轨迹线）。
+enum TraceKind: String, Codable, Equatable {
+    case tap = "点击"
+    case swipe = "滑动"
+}
+
+/// 轨迹颜色预设。存 rawValue，导出与预览共用同一套 RGB。
+enum TraceColor: String, CaseIterable, Identifiable, Codable, Equatable {
+    case red = "红"
+    case orange = "橙"
+    case yellow = "黄"
+    case green = "绿"
+    case blue = "蓝"
+    case white = "白"
+
+    var id: String { rawValue }
+
+    /// 0~1 的 RGB 分量。
+    var rgb: (r: Double, g: Double, b: Double) {
+        switch self {
+        case .red: return (1.0, 0.23, 0.19)
+        case .orange: return (1.0, 0.58, 0.0)
+        case .yellow: return (1.0, 0.84, 0.04)
+        case .green: return (0.20, 0.84, 0.29)
+        case .blue: return (0.04, 0.52, 1.0)
+        case .white: return (1.0, 1.0, 1.0)
+        }
+    }
+}
+
+/// 一个后期轨迹标记。
+/// points 为归一化坐标（0~1，原点左上），相对原始录屏画面；
+/// 导出时再映射到套壳后的屏幕区域（斜放素材走四角透视映射）。
+struct TraceMark: Identifiable, Equatable {
+    var id = UUID()
+    /// 标记出现的视频时间（秒）。
+    var time: Double
+    var kind: TraceKind
+    /// 点击为 1 个点；滑动为手绘路径点列。
+    var points: [CGPoint]
+    var color: TraceColor = .red
+    /// 标记大小，相对画布宽度的比例（0.02~0.09）。
+    var size: Double = 0.045
+
+    /// 动画持续秒数：点击扩散 0.7 秒，滑动轨迹渐显 0.9 秒。
+    var duration: Double { kind == .tap ? 0.7 : 0.9 }
+}
+
 enum BackgroundChoice: String, CaseIterable, Identifiable {
     case transparent = "透明"
     case white = "白色"

@@ -60,6 +60,16 @@ private struct FramingView: View {
     @State private var shareItem: ShareItem?
     @State private var previewImage: UIImage?
     @State private var videoThumbnail: UIImage?
+    // 后期轨迹
+    @State private var traces: [TraceMark] = []
+    @State private var traceColor: TraceColor = .red
+    @State private var traceSize: Double = 0.045
+    @State private var videoDuration: Double = 0
+    @State private var videoDisplaySize: CGSize = .zero
+    @State private var currentTime: Double = 0
+    @State private var isPlaying = false
+    @State private var draftPath: [CGPoint] = []
+    @State private var draftStartTime: Double = 0
 
     private var material: FrameMaterial? { store.selected }
     private var frameImage: UIImage? {
@@ -75,6 +85,7 @@ private struct FramingView: View {
                     contentButtons
                     frameSelector
                     styleControls
+                    if videoURL != nil { traceEditor }
                     exportButtons
                 }
                 .padding()
@@ -152,6 +163,11 @@ private struct FramingView: View {
                                 .multilineTextAlignment(.center)
                                 .foregroundStyle(.secondary)
                         }
+                    }
+                    if videoURL != nil, !traces.isEmpty, let thumb = videoThumbnail {
+                        traceOverlay(
+                            canvasSize: CGSize(width: width, height: height),
+                            config: config, displayedSize: thumb.size)
                     }
                     if videoURL != nil && previewImage != nil {
                         Text("视频预览为首帧，导出是完整视频")
@@ -320,6 +336,332 @@ private struct FramingView: View {
         }
     }
 
+    // MARK: 后期轨迹编辑
+
+    /// 套壳预览上的轨迹叠加（按当前播放时间显示活跃标记）。
+    private func traceOverlay(canvasSize: CGSize, config: FrameConfig,
+                              displayedSize: CGSize) -> some View {
+        Canvas { context, size in
+            let sx = size.width / config.canvasWidth
+            let sy = size.height / config.canvasHeight
+            for mark in traces {
+                let age = currentTime - mark.time
+                guard age >= 0, age <= mark.duration else { continue }
+                let progress = age / mark.duration
+                let pts = mark.points.map { point -> CGPoint in
+                    let p = Compositor.traceCanvasPoint(
+                        point, displayedSize: displayedSize, config: config,
+                        scale: contentScale, offsetX: offsetX, offsetY: offsetY)
+                    return CGPoint(x: p.x * sx, y: p.y * sy)
+                }
+                drawTraceMark(mark, points: pts, progress: progress,
+                              baseRadius: CGFloat(mark.size) * size.width,
+                              in: &context)
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+        .allowsHitTesting(false)
+    }
+
+    /// 在 SwiftUI Canvas 里画一个轨迹标记（编辑预览与套壳预览共用）。
+    private func drawTraceMark(_ mark: TraceMark, points: [CGPoint], progress: Double,
+                               baseRadius: CGFloat, in context: inout GraphicsContext) {
+        guard let first = points.first else { return }
+        let rgb = mark.color.rgb
+        func color(_ alpha: Double) -> Color {
+            Color(red: rgb.r, green: rgb.g, blue: rgb.b).opacity(alpha)
+        }
+        if mark.kind == .tap {
+            let ring = baseRadius * CGFloat(0.35 + 0.85 * progress)
+            context.stroke(
+                Path(ellipseIn: CGRect(x: first.x - ring, y: first.y - ring,
+                                       width: ring * 2, height: ring * 2)),
+                with: .color(color(0.95 * (1 - progress))),
+                lineWidth: max(2, baseRadius * 0.14))
+            let dot = baseRadius * 0.32
+            context.fill(
+                Path(ellipseIn: CGRect(x: first.x - dot, y: first.y - dot,
+                                       width: dot * 2, height: dot * 2)),
+                with: .color(color(0.9 * (1 - progress * 0.6))))
+        } else {
+            let shown = partialPoints(points, fraction: progress)
+            guard shown.count > 1 else { return }
+            var path = Path()
+            path.move(to: shown[0])
+            for point in shown.dropFirst() { path.addLine(to: point) }
+            context.stroke(path, with: .color(color(0.85)),
+                           style: StrokeStyle(lineWidth: max(3, baseRadius * 0.30),
+                                              lineCap: .round, lineJoin: .round))
+            if let head = shown.last {
+                let r = baseRadius * 0.38
+                context.fill(
+                    Path(ellipseIn: CGRect(x: head.x - r, y: head.y - r,
+                                           width: r * 2, height: r * 2)),
+                    with: .color(color(0.95)))
+            }
+        }
+    }
+
+    private func partialPoints(_ points: [CGPoint], fraction: Double) -> [CGPoint] {
+        guard points.count > 1 else { return points }
+        let lengths = zip(points, points.dropFirst()).map {
+            hypot($1.x - $0.x, $1.y - $0.y)
+        }
+        let target = lengths.reduce(0, +) * CGFloat(min(1, max(0, fraction)))
+        var result: [CGPoint] = [points[0]]
+        var walked: CGFloat = 0
+        for i in 1..<points.count {
+            let segment = lengths[i - 1]
+            if walked + segment >= target {
+                let t = segment > 0 ? (target - walked) / segment : 0
+                result.append(CGPoint(
+                    x: points[i - 1].x + (points[i].x - points[i - 1].x) * t,
+                    y: points[i - 1].y + (points[i].y - points[i - 1].y) * t))
+                return result
+            }
+            walked += segment
+            result.append(points[i])
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private var traceEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("后期轨迹").font(.headline)
+                Spacer()
+                Text("已加 \(traces.count) 个").font(.caption).foregroundStyle(.secondary)
+            }
+            Text("播放或拖动进度到要标记的时刻，在下面画面上点一下加点击圆圈，拖动划线加滑动轨迹。导出时轨迹会合成进视频。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            // 视频画面 + 手势采集层
+            GeometryReader { geo in
+                let rect = videoFitRect(in: geo.size)
+                ZStack {
+                    Color.black
+                    if let player {
+                        VideoPlayer(player: player)
+                            .allowsHitTesting(false)
+                    }
+                    traceEditOverlay(rect: rect)
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(traceGesture(rect: rect))
+                }
+            }
+            .frame(height: 420)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            // 播放控制
+            HStack(spacing: 12) {
+                Button {
+                    togglePlayback()
+                } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                }
+                Text(timeLabel(currentTime)).font(.caption.monospacedDigit())
+                Slider(
+                    value: Binding(
+                        get: { currentTime },
+                        set: { seek(to: $0) }
+                    ),
+                    in: 0...max(videoDuration, 0.01)
+                )
+                Text(timeLabel(videoDuration)).font(.caption.monospacedDigit())
+            }
+
+            // 样式
+            HStack(spacing: 10) {
+                Text("颜色").font(.subheadline)
+                ForEach(TraceColor.allCases) { choice in
+                    Button {
+                        traceColor = choice
+                    } label: {
+                        Circle()
+                            .fill(Color(red: choice.rgb.r, green: choice.rgb.g,
+                                        blue: choice.rgb.b))
+                            .frame(width: 26, height: 26)
+                            .overlay(
+                                Circle().stroke(
+                                    traceColor == choice ? Color.primary : Color.gray.opacity(0.4),
+                                    lineWidth: traceColor == choice ? 3 : 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            HStack(spacing: 10) {
+                Text("大小").font(.subheadline).frame(width: 40, alignment: .leading)
+                Slider(value: $traceSize, in: 0.02...0.09)
+            }
+
+            if !traces.isEmpty {
+                HStack(spacing: 16) {
+                    Button("撤销上一个") { traces.removeLast() }
+                    Button("清空轨迹", role: .destructive) { traces.removeAll() }
+                }
+                .font(.subheadline)
+                ForEach(Array(traces.enumerated()), id: \.element.id) { index, mark in
+                    HStack {
+                        Text("\(index + 1). \(timeLabel(mark.time)) \(mark.kind.rawValue)")
+                            .font(.caption)
+                        Spacer()
+                        Button {
+                            traces.removeAll { $0.id == mark.id }
+                        } label: {
+                            Image(systemName: "trash").font(.caption)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: videoURL) { await trackPlaybackTime() }
+    }
+
+    /// 编辑画面里视频的实际显示区域（aspect fit）。
+    private func videoFitRect(in size: CGSize) -> CGRect {
+        let video = videoDisplaySize.width > 0 ? videoDisplaySize : CGSize(width: 9, height: 16)
+        let scale = min(size.width / video.width, size.height / video.height)
+        let w = video.width * scale
+        let h = video.height * scale
+        return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2,
+                      width: w, height: h)
+    }
+
+    /// 编辑画面上的轨迹预览：活跃标记动画 + 全部标记淡显 + 正在划的路径。
+    private func traceEditOverlay(rect: CGRect) -> some View {
+        Canvas { context, _ in
+            func toView(_ point: CGPoint) -> CGPoint {
+                CGPoint(x: rect.minX + point.x * rect.width,
+                        y: rect.minY + point.y * rect.height)
+            }
+            for mark in traces {
+                let pts = mark.points.map(toView)
+                let age = currentTime - mark.time
+                if age >= 0, age <= mark.duration {
+                    drawTraceMark(mark, points: pts, progress: age / mark.duration,
+                                  baseRadius: CGFloat(mark.size) * rect.width,
+                                  in: &context)
+                } else if let first = pts.first {
+                    // 非活跃时刻淡显位置，方便核对
+                    let rgb = mark.color.rgb
+                    let r: CGFloat = 5
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: first.x - r, y: first.y - r,
+                                               width: r * 2, height: r * 2)),
+                        with: .color(Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+                            .opacity(0.45)))
+                    if mark.kind == .swipe, pts.count > 1 {
+                        var path = Path()
+                        path.move(to: pts[0])
+                        for point in pts.dropFirst() { path.addLine(to: point) }
+                        context.stroke(
+                            path,
+                            with: .color(Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+                                .opacity(0.35)),
+                            style: StrokeStyle(lineWidth: 2, lineCap: .round,
+                                               lineJoin: .round))
+                    }
+                }
+            }
+            if draftPath.count > 1 {
+                var path = Path()
+                path.move(to: toView(draftPath[0]))
+                for point in draftPath.dropFirst() { path.addLine(to: toView(point)) }
+                let rgb = traceColor.rgb
+                context.stroke(
+                    path,
+                    with: .color(Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+                        .opacity(0.9)),
+                    style: StrokeStyle(lineWidth: max(3, CGFloat(traceSize) * rect.width * 0.3),
+                                       lineCap: .round, lineJoin: .round))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func traceGesture(rect: CGRect) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let point = normalizedPoint(value.location, in: rect)
+                if draftPath.isEmpty {
+                    draftStartTime = currentTime
+                    draftPath = [point]
+                } else if let last = draftPath.last,
+                          hypot(point.x - last.x, point.y - last.y) > 0.004,
+                          draftPath.count < 240 {
+                    draftPath.append(point)
+                }
+            }
+            .onEnded { value in
+                defer { draftPath = [] }
+                guard let first = draftPath.first else { return }
+                let end = normalizedPoint(value.location, in: rect)
+                let moved = draftPath.reduce(0.0) { sum, point in
+                    sum + hypot(Double(point.x - first.x), Double(point.y - first.y))
+                }
+                let isSwipe = draftPath.count > 3 && moved > 0.05
+                let mark = TraceMark(
+                    time: draftStartTime,
+                    kind: isSwipe ? .swipe : .tap,
+                    points: isSwipe ? draftPath : [end],
+                    color: traceColor,
+                    size: traceSize
+                )
+                traces.append(mark)
+                traces.sort { $0.time < $1.time }
+            }
+    }
+
+    private func normalizedPoint(_ location: CGPoint, in rect: CGRect) -> CGPoint {
+        CGPoint(
+            x: min(1, max(0, (location.x - rect.minX) / max(rect.width, 1))),
+            y: min(1, max(0, (location.y - rect.minY) / max(rect.height, 1)))
+        )
+    }
+
+    private func togglePlayback() {
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            if currentTime >= videoDuration - 0.05 { seek(to: 0) }
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    private func seek(to seconds: Double) {
+        currentTime = seconds
+        player?.seek(
+            to: CMTime(seconds: seconds, preferredTimescale: 600),
+            toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func trackPlaybackTime() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard let player else { continue }
+            if player.rate > 0 {
+                currentTime = player.currentTime().seconds
+                if currentTime >= videoDuration - 0.05 {
+                    isPlaying = false
+                }
+            }
+        }
+    }
+
+    private func timeLabel(_ seconds: Double) -> String {
+        let total = max(0, seconds)
+        let minutes = Int(total) / 60
+        let rest = total - Double(minutes * 60)
+        return String(format: "%d:%04.1f", minutes, rest)
+    }
+
     private var exportButtons: some View {
         VStack(spacing: 10) {
             if isExporting {
@@ -376,13 +718,30 @@ private struct FramingView: View {
     private func setVideo(_ url: URL) {
         videoURL = url
         screenshot = nil
+        traces = []
+        currentTime = 0
+        isPlaying = false
+        videoDuration = 0
+        videoDisplaySize = .zero
         let newPlayer = AVPlayer(url: url)
         newPlayer.isMuted = true
         player = newPlayer
         videoThumbnail = nil
         Task {
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            let asset = AVURLAsset(url: url)
+            if let duration = try? await asset.load(.duration) {
+                videoDuration = duration.seconds
+            }
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let natural = try? await track.load(.naturalSize),
+               let transform = try? await track.load(.preferredTransform) {
+                videoDisplaySize = CGSize(
+                    width: abs(natural.applying(transform).width),
+                    height: abs(natural.applying(transform).height))
+            }
+            let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 720, height: 720)
             if let cg = try? await generator.image(at: .zero).image {
                 videoThumbnail = UIImage(cgImage: cg)
             }
@@ -452,7 +811,9 @@ private struct FramingView: View {
             return
         }
 
-        guard let videoURL else { return }
+        guard let videoURL, !isExporting else { return }
+        player?.pause()
+        isPlaying = false
         isExporting = true
         exportProgress = 0
         defer { isExporting = false }
@@ -460,9 +821,14 @@ private struct FramingView: View {
             let output = try await Compositor.exportVideo(
                 sourceURL: videoURL, frameImage: frameImage, config: material.config,
                 background: backgroundUIColor ?? .black, contentScale: contentScale,
-                contentOffsetX: offsetX, contentOffsetY: offsetY
+                contentOffsetX: offsetX, contentOffsetY: offsetY,
+                traces: traces
             ) { value in
-                Task { @MainActor in exportProgress = value }
+                Task { @MainActor in
+                    if abs(exportProgress - value) >= 0.01 || value >= 1 {
+                        exportProgress = value
+                    }
+                }
             }
             if saveToPhotos {
                 try await Compositor.saveVideoToPhotos(output)
@@ -523,7 +889,7 @@ private struct MaterialLibraryView: View {
                     Button {
                         showingImporter = true
                     } label: {
-                        Label("导入套壳素材（v1.5）", systemImage: "square.and.arrow.down")
+                        Label("导入套壳素材（v1.6）", systemImage: "square.and.arrow.down")
                     }
                     Text("支持越狱设备用的 cfg+png 成对素材：可多选成对文件一起导入，也可把多套素材打成一个 zip 压缩包导入；只有 png 时会自动识别屏幕挖孔。")
                         .font(.caption)
@@ -664,13 +1030,16 @@ private struct HelpView: View {
                 Section("怎么用") {
                     Text("1. 在「套壳」页选一张截图或一段录屏\n2. 选一套外壳素材，调背景和画面位置\n3. 保存到相册或分享")
                 }
+                Section("后期轨迹（v1.6 新增）") {
+                    Text("选录屏后，在「后期轨迹」区播放或拖动进度到要标记的时刻，在画面上点一下加点击圆圈，拖动划线加滑动轨迹，可选颜色和大小。导出时轨迹会按时间合成进套壳视频里。")
+                }
                 Section("导入越狱套壳素材") {
                     Text("越狱插件（如 ShellX）用的素材是同名的 png + cfg 两个文件：png 是带透明屏幕挖孔的外壳图，cfg 记录屏幕区域坐标。")
                     Text("导入方式任选其一：\n· 把多套 png+cfg 打成一个 zip 压缩包导入\n· 在文件选择器里多选成对的 png 和 cfg\n· 只有 png 也能导入，会自动识别透明挖孔")
                     Text("cfg 兼容 key=value、JSON、plist、纯数字等常见写法；cfg 里尺寸写错会自动按 PNG 实际尺寸修复。识别不准时到素材库里微调屏幕区域。")
                 }
                 Section("版本") {
-                    Text("套壳工坊 v1.5（预览与导出一致：白边/斜放贴合）")
+                    Text("套壳工坊 v1.6（后期轨迹 + 视频导出防闪退）")
                 }
                 Section("关于 iOS 27") {
                     Text("本 App 用系统公开接口开发，最低支持 iOS 17，在 iOS 27 上可正常运行。非越狱设备安装 IPA 需要用自己的 Apple ID 或证书签名（AltStore / SideStore / 证书签名工具均可）。")

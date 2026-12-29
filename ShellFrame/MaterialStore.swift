@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import ImageIO
 
 /// 素材库：导入（zip / png+cfg 成对 / 单 png）、持久化、内置壳生成、透明挖孔识别。
 @MainActor
@@ -34,7 +35,19 @@ final class MaterialStore: ObservableObject {
     func image(for material: FrameMaterial) -> UIImage? {
         if let cached = imageCache[material.id] { return cached }
         let url = framesDirectory.appendingPathComponent(material.fileName)
-        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        // 降采样解码：素材 PNG 可能几千像素，多套全尺寸图常驻内存
+        // 会挤占视频导出的内存预算。1800 长边足够预览与导出。
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 1800,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as [CFString: Any] as CFDictionary) else {
+            guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+            imageCache[material.id] = image
+            return image
+        }
+        let image = UIImage(cgImage: cg)
         imageCache[material.id] = image
         return image
     }

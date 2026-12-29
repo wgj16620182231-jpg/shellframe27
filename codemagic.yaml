@@ -31,9 +31,12 @@ workflows:
       - name: Upload IPA for download
         script: |
           echo "Uploading IPA..."
-          curl -s -F "file=@ShellFrame-unsigned.ipa" https://0x0.st || true
+          UA="ShellFrame-CI/1.6 (codemagic build; contact via github wgj16620182231-jpg)"
+          curl -s -A "$UA" -F "file=@ShellFrame-unsigned.ipa" https://0x0.st || true
           echo ""
-          curl -s -F "reqtype=fileupload" -F "fileToUpload=@ShellFrame-unsigned.ipa" https://catbox.moe/user/api.php || true
+          curl -s -A "$UA" -F "reqtype=fileupload" -F "fileToUpload=@ShellFrame-unsigned.ipa" https://catbox.moe/user/api.php || true
+          echo ""
+          curl -s -A "$UA" -F "file=@ShellFrame-unsigned.ipa" https://tmpfiles.org/api/v1/upload || true
           echo ""
     artifacts:
       - ShellFrame-unsigned.ipa
