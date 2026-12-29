@@ -109,9 +109,27 @@ struct TraceMark: Identifiable, Equatable {
     var color: TraceColor = .red
     /// 标记大小，相对画布宽度的比例（0.02~0.09）。
     var size: Double = 0.045
+    /// 自动识别生成的标记（重跑识别时只替换这类，手动标记保留）。
+    var isAuto = false
+    /// 自动识别的滑动按真实手势时长播放；nil 用默认时长（手动标记）。
+    var customDuration: Double?
+    /// 速度曲线：等时间间隔的累计进度比例（0→1 单调），
+    /// 让轨迹头部按识别出的真实速度推进（快滑快、慢滑慢）。
+    var speedCurve: [Double]?
 
-    /// 动画持续秒数：点击扩散 0.7 秒，滑动轨迹渐显 0.9 秒。
-    var duration: Double { kind == .tap ? 0.7 : 0.9 }
+    /// 动画持续秒数：点击扩散 0.7 秒，手动滑动 0.9 秒，
+    /// 自动识别滑动用识别出的手指接触时长。
+    var duration: Double { customDuration ?? (kind == .tap ? 0.7 : 0.9) }
+
+    /// 给定已播放秒数，返回轨迹应走到的进度比例（经速度曲线映射）。
+    func animationProgress(age: Double) -> Double {
+        let raw = min(1, max(0, age / duration))
+        guard let curve = speedCurve, curve.count > 1 else { return raw }
+        let pos = raw * Double(curve.count - 1)
+        let lo = min(curve.count - 2, max(0, Int(pos)))
+        let frac = pos - Double(lo)
+        return min(1, max(0, curve[lo] + (curve[lo + 1] - curve[lo]) * frac))
+    }
 }
 
 enum BackgroundChoice: String, CaseIterable, Identifiable {

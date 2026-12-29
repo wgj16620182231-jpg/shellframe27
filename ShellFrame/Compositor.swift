@@ -490,7 +490,8 @@ enum Compositor {
         ctx.setLineJoin(.round)
 
         for (mark, points) in active where !points.isEmpty {
-            let progress = min(1, max(0, (seconds - mark.time) / mark.duration))
+            let rawProgress = min(1, max(0, (seconds - mark.time) / mark.duration))
+            let progress = mark.animationProgress(age: seconds - mark.time)
             let rgb = mark.color.rgb
             let baseRadius = CGFloat(mark.size) * canvasSize.width
             func color(_ alpha: Double) -> CGColor {
@@ -516,7 +517,9 @@ enum Compositor {
                 let total = polylineLength(points)
                 let shown = partialPolyline(points, fraction: progress)
                 guard shown.count > 1 else { continue }
-                ctx.setStrokeColor(color(0.85))
+                let fade = mark.customDuration != nil && rawProgress > 0.82
+                    ? 1 - (rawProgress - 0.82) / 0.18 * 0.75 : 1
+                ctx.setStrokeColor(color(0.85 * fade))
                 ctx.setLineWidth(max(3, baseRadius * 0.30))
                 ctx.beginPath()
                 ctx.move(to: shown[0])
@@ -524,7 +527,7 @@ enum Compositor {
                 ctx.strokePath()
                 if let head = shown.last, total > 0 {
                     let headRadius = baseRadius * 0.38
-                    ctx.setFillColor(color(0.95))
+                    ctx.setFillColor(color(0.95 * fade))
                     ctx.fillEllipse(in: CGRect(
                         x: head.x - headRadius, y: head.y - headRadius,
                         width: headRadius * 2, height: headRadius * 2))

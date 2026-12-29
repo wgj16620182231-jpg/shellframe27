@@ -68,6 +68,8 @@ private struct FramingView: View {
     @State private var videoDisplaySize: CGSize = .zero
     @State private var currentTime: Double = 0
     @State private var isPlaying = false
+    @State private var isAnalyzing = false
+    @State private var analyzeProgress: Double = 0
     @State private var draftPath: [CGPoint] = []
     @State private var draftStartTime: Double = 0
 
@@ -347,7 +349,7 @@ private struct FramingView: View {
             for mark in traces {
                 let age = currentTime - mark.time
                 guard age >= 0, age <= mark.duration else { continue }
-                let progress = age / mark.duration
+                let progress = mark.animationProgress(age: age)
                 let pts = mark.points.map { point -> CGPoint in
                     let p = Compositor.traceCanvasPoint(
                         point, displayedSize: displayedSize, config: config,
@@ -355,6 +357,7 @@ private struct FramingView: View {
                     return CGPoint(x: p.x * sx, y: p.y * sy)
                 }
                 drawTraceMark(mark, points: pts, progress: progress,
+                              rawProgress: age / mark.duration,
                               baseRadius: CGFloat(mark.size) * size.width,
                               in: &context)
             }
@@ -365,6 +368,7 @@ private struct FramingView: View {
 
     /// 在 SwiftUI Canvas 里画一个轨迹标记（编辑预览与套壳预览共用）。
     private func drawTraceMark(_ mark: TraceMark, points: [CGPoint], progress: Double,
+                               rawProgress: Double,
                                baseRadius: CGFloat, in context: inout GraphicsContext) {
         guard let first = points.first else { return }
         let rgb = mark.color.rgb
@@ -389,7 +393,9 @@ private struct FramingView: View {
             var path = Path()
             path.move(to: shown[0])
             for point in shown.dropFirst() { path.addLine(to: point) }
-            context.stroke(path, with: .color(color(0.85)),
+            let fade = mark.customDuration != nil && rawProgress > 0.82
+                ? 1 - (rawProgress - 0.82) / 0.18 * 0.75 : 1
+            context.stroke(path, with: .color(color(0.85 * fade)),
                            style: StrokeStyle(lineWidth: max(3, baseRadius * 0.30),
                                               lineCap: .round, lineJoin: .round))
             if let head = shown.last {
@@ -397,7 +403,7 @@ private struct FramingView: View {
                 context.fill(
                     Path(ellipseIn: CGRect(x: head.x - r, y: head.y - r,
                                            width: r * 2, height: r * 2)),
-                    with: .color(color(0.95)))
+                    with: .color(color(0.95 * fade)))
             }
         }
     }
@@ -433,9 +439,25 @@ private struct FramingView: View {
                 Spacer()
                 Text("已加 \(traces.count) 个").font(.caption).foregroundStyle(.secondary)
             }
-            Text("播放或拖动进度到要标记的时刻，在下面画面上点一下加点击圆圈，拖动划线加滑动轨迹。导出时轨迹会合成进视频。")
+            Text("点「自动识别轨迹」会分析画面运动，自动生成与滑动速度同步的轨迹；也可以播放或拖动进度到要标记的时刻，在下面画面上点一下加点击圆圈，拖动划线手动加滑动轨迹。导出时轨迹会合成进视频。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            if isAnalyzing {
+                ProgressView(value: analyzeProgress) {
+                    Text("正在识别轨迹… \(Int(analyzeProgress * 100))%")
+                        .font(.caption)
+                }
+            } else {
+                Button {
+                    runAutoDetect()
+                } label: {
+                    Label("自动识别轨迹", systemImage: "wand.and.stars")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isExporting)
+            }
 
             // 视频画面 + 手势采集层
             GeometryReader { geo in
@@ -506,7 +528,7 @@ private struct FramingView: View {
                 .font(.subheadline)
                 ForEach(Array(traces.enumerated()), id: \.element.id) { index, mark in
                     HStack {
-                        Text("\(index + 1). \(timeLabel(mark.time)) \(mark.kind.rawValue)")
+                        Text("\(index + 1). \(timeLabel(mark.time)) \(mark.kind.rawValue)\(mark.isAuto ? "（自动）" : "")")
                             .font(.caption)
                         Spacer()
                         Button {
@@ -542,7 +564,9 @@ private struct FramingView: View {
                 let pts = mark.points.map(toView)
                 let age = currentTime - mark.time
                 if age >= 0, age <= mark.duration {
-                    drawTraceMark(mark, points: pts, progress: age / mark.duration,
+                    drawTraceMark(mark, points: pts,
+                                  progress: mark.animationProgress(age: age),
+                                  rawProgress: age / mark.duration,
                                   baseRadius: CGFloat(mark.size) * rect.width,
                                   in: &context)
                 } else if let first = pts.first {
@@ -621,6 +645,43 @@ private struct FramingView: View {
             x: min(1, max(0, (location.x - rect.minX) / max(rect.width, 1))),
             y: min(1, max(0, (location.y - rect.minY) / max(rect.height, 1)))
         )
+    }
+
+    /// 自动识别：分析画面运动生成轨迹，替换旧的自动标记、保留手动标记。
+    private func runAutoDetect() {
+        guard let videoURL, !isAnalyzing else { return }
+        player?.pause()
+        isPlaying = false
+        isAnalyzing = true
+        analyzeProgress = 0
+        let color = traceColor
+        let size = traceSize
+        Task {
+            do {
+                let found = try await Task.detached(priority: .userInitiated) {
+                    try await TraceAnalyzer.analyze(
+                        url: videoURL, color: color, size: size
+                    ) { value in
+                        Task { @MainActor in
+                            if abs(value - analyzeProgress) > 0.02 || value >= 1 {
+                                analyzeProgress = value
+                            }
+                        }
+                    }
+                }.value
+                traces.removeAll { $0.isAuto }
+                traces.append(contentsOf: found)
+                traces.sort { $0.time < $1.time }
+                let swipes = found.filter { $0.kind == .swipe }.count
+                let taps = found.count - swipes
+                message = found.isEmpty
+                    ? "没识别到明显的滑动或点击，可以手动在画面上标记。"
+                    : "识别到 \(swipes) 次滑动、\(taps) 次点击。播放预览看看同步效果，不对的可以单删，也可以手动补充。"
+            } catch {
+                message = "自动识别失败：\(error.localizedDescription)"
+            }
+            isAnalyzing = false
+        }
     }
 
     private func togglePlayback() {
@@ -889,7 +950,7 @@ private struct MaterialLibraryView: View {
                     Button {
                         showingImporter = true
                     } label: {
-                        Label("导入套壳素材（v1.6）", systemImage: "square.and.arrow.down")
+                        Label("导入套壳素材（v1.7）", systemImage: "square.and.arrow.down")
                     }
                     Text("支持越狱设备用的 cfg+png 成对素材：可多选成对文件一起导入，也可把多套素材打成一个 zip 压缩包导入；只有 png 时会自动识别屏幕挖孔。")
                         .font(.caption)
@@ -1030,8 +1091,8 @@ private struct HelpView: View {
                 Section("怎么用") {
                     Text("1. 在「套壳」页选一张截图或一段录屏\n2. 选一套外壳素材，调背景和画面位置\n3. 保存到相册或分享")
                 }
-                Section("后期轨迹（v1.6 新增）") {
-                    Text("选录屏后，在「后期轨迹」区播放或拖动进度到要标记的时刻，在画面上点一下加点击圆圈，拖动划线加滑动轨迹，可选颜色和大小。导出时轨迹会按时间合成进套壳视频里。")
+                Section("后期轨迹（v1.7 自动识别）") {
+                    Text("选录屏后，在「后期轨迹」区点「自动识别轨迹」，App 会分析画面运动，自动生成与滑动速度同步的点击/滑动轨迹；识别不准的可单删，也可播放或拖动进度后在画面上点一下、拖动划线手动补充。导出时轨迹会按时间合成进套壳视频里。")
                 }
                 Section("导入越狱套壳素材") {
                     Text("越狱插件（如 ShellX）用的素材是同名的 png + cfg 两个文件：png 是带透明屏幕挖孔的外壳图，cfg 记录屏幕区域坐标。")
@@ -1039,7 +1100,7 @@ private struct HelpView: View {
                     Text("cfg 兼容 key=value、JSON、plist、纯数字等常见写法；cfg 里尺寸写错会自动按 PNG 实际尺寸修复。识别不准时到素材库里微调屏幕区域。")
                 }
                 Section("版本") {
-                    Text("套壳工坊 v1.6（后期轨迹 + 视频导出防闪退）")
+                    Text("套壳工坊 v1.7（自动识别轨迹 + 后期轨迹 + 视频导出防闪退）")
                 }
                 Section("关于 iOS 27") {
                     Text("本 App 用系统公开接口开发，最低支持 iOS 17，在 iOS 27 上可正常运行。非越狱设备安装 IPA 需要用自己的 Apple ID 或证书签名（AltStore / SideStore / 证书签名工具均可）。")
