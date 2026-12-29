@@ -58,6 +58,8 @@ private struct FramingView: View {
     @State private var exportProgress: Double = 0
     @State private var message: String?
     @State private var shareItem: ShareItem?
+    @State private var previewImage: UIImage?
+    @State private var videoThumbnail: UIImage?
 
     private var material: FrameMaterial? { store.selected }
     private var frameImage: UIImage? {
@@ -117,6 +119,7 @@ private struct FramingView: View {
     /// 保证预览看到的样子和保存出来的成品一致。视频用首帧预览。
     private var previewKey: String {
         let contentID = screenshot.map { "\(ObjectIdentifier($0))" }
+            ?? videoThumbnail.map { "\(videoURL?.absoluteString ?? "")-\(ObjectIdentifier($0))" }
             ?? videoURL?.absoluteString ?? "none"
         return [material?.id.uuidString ?? "none", contentID,
                 String(format: "%.3f|%.1f|%.1f", contentScale, offsetX, offsetY),
@@ -512,8 +515,6 @@ private struct MaterialLibraryView: View {
     @State private var message: String?
     @State private var editing: FrameMaterial?
     @State private var shareItem: ShareItem?
-    @State private var previewImage: UIImage?
-    @State private var videoThumbnail: UIImage?
 
     var body: some View {
         NavigationStack {
